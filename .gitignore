@@ -1,0 +1,51 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+outputs/*
+!outputs/.gitkeep
+reports/*
+!reports/.gitkeep
+*.log
+.DS_Store
+.vscode/
+# Private papers and local RAG index
+data/papers/*.pdf
+data/papers/*.docx
+data/papers/control_formula_notes.md
+data/papers/basic_qa_notes.md
+data/rag_index/
+data/rag_cache/
+*.joblib
+*.npz
+*.faiss
+# Private real experiment logs
+data/real_experiment_logs/
+data/real_logs/*
+!data/real_logs/.gitkeep
+# Secrets
+.env
+.env.*
+
+# Private papers and notes
+data/papers/*.pdf
+data/papers/*.docx
+data/papers/basic_qa_notes.md
+data/papers/platform_summary_notes.md
+data/papers/control_formula_notes.md
+
+# Local RAG artifacts
+data/rag_index/
+data/rag_cache/
+
+# Real experiment data
+data/real_logs/
+data/real_experiment_logs/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

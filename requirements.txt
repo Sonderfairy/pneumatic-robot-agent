@@ -1,0 +1,16 @@
+openai
+python-dotenv
+pandas
+numpy
+matplotlib
+pytest
+pydantic
+langchain
+langchain-openai
+langgraph
+deepagents
+pymupdf
+scikit-learn
+joblib
+scipy
+streamlit

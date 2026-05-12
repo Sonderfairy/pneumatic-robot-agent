@@ -1,0 +1,23 @@
+{
+  "experiment_name": "sample_spiral_tracking",
+  "air_pressure_mpa": 0.6,
+  "valve_voltage_min": 0.0,
+  "valve_voltage_max": 10.0,
+  "trajectory": {
+    "x_min_mm": -150,
+    "x_max_mm": 150,
+    "y_min_mm": -150,
+    "y_max_mm": 150,
+    "z_min_mm": -480,
+    "z_max_mm": -400,
+    "max_speed_mm_s": 800
+  },
+  "cylinder": {
+    "stroke_min_mm": 0,
+    "stroke_max_mm": 200
+  },
+  "controller": {
+    "algorithm": "CHADRC",
+    "requires_human_approval": true
+  }
+}

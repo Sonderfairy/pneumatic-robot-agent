@@ -1,0 +1,8 @@
+{"id":"q001","category":"research_background","question":"气动平移机器人的研究背景是什么？","expected_keywords":["Pneumatic translational robots","high stiffness","air compressibility"]}
+{"id":"q002","category":"experiment_platform","question":"气动平移机器人实验平台由哪些硬件组成？","expected_keywords":["空气压缩机","位移传感器","比例阀","控制器"]}
+{"id":"q003","category":"control_algorithm","question":"ADRC 控制方法的核心思想是什么？","expected_keywords":["ADRC","自抗扰控制","扩张状态观测器","扰动"]}
+{"id":"q004","category":"control_algorithm","question":"CHADRC 控制方法解决了哪些问题？","expected_keywords":["CHADRC","复合分层自抗扰控制","负载","多轴耦合"]}
+{"id":"q005","category":"evaluation_metrics","question":"论文中如何评价轨迹跟踪误差？","expected_keywords":["RMSE","eRMS","eavg","均方根误差"]}
+{"id":"q006","category":"experiment_design","question":"高速轨迹实验和带负载实验分别验证了什么？","expected_keywords":["高速","带1kg负载","螺旋轨迹","五角星"]}
+{"id":"q007","category":"project_connection","question":"论文内容对我的 Safety Checker 有什么启发？","expected_keywords":["气源压力","负载","气体压缩性"]}
+{"id":"q008","category":"project_connection","question":"论文内容对我的批量实验分析有什么启发？","expected_keywords":["ADRC","CHADRC","eavg","轨迹"]}
