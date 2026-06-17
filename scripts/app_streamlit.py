@@ -17,6 +17,52 @@ from autolab_agent.research_graph import build_research_graph
 REPORTS_DIR = PROJECT_ROOT / "reports"
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 
+APP_TITLE = "气动平移机器人实验研究辅助 Agent"
+SAFETY_BOUNDARY_TEXT = (
+    "安全边界：仅用于研究辅助和离线分析；不直接控制真实硬件；"
+    "高风险建议需要 Safety Checker 安全检查和人工确认。"
+)
+SAFETY_STOP_TEXT = "流程已阻断，需要修正危险项并人工确认。"
+RL_DESIGN_ONLY_TEXT = "RL 参数优化：后续设计，当前尚未实现训练与自动调参闭环。"
+ARCHITECTURE_TEXT = """用户问题
+  -> 任务分类
+  -> Paper RAG / Experiment Analysis / Safety Checker
+  -> 证据与安全判断
+  -> LangGraph Research Agent 工作流
+  -> 可追溯研究报告"""
+
+CORE_METRIC_COLUMNS = [
+    "rmse_x",
+    "rmse_y",
+    "rmse_z",
+    "e_avg",
+    "max_error",
+    "max_error_time",
+]
+
+
+def sanitize_message(message: str, max_chars: int = 1200) -> str:
+    cleaned = str(message).replace(str(PROJECT_ROOT), "<project-root>")
+    safe_lines = []
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Traceback ") or stripped.startswith('File "'):
+            continue
+        safe_lines.append(line)
+    cleaned = "\n".join(safe_lines).strip()
+    if len(cleaned) > max_chars:
+        return cleaned[:max_chars].rstrip() + "\n... [output truncated]"
+    return cleaned
+
+
+def render_safety_boundary() -> None:
+    st.warning(SAFETY_BOUNDARY_TEXT)
+
+
+def report_mentions_danger(content: str) -> bool:
+    lowered = content.lower()
+    return "danger" in lowered or "危险" in content
+
 
 def read_text(path: Path) -> str | None:
     if not path.exists():
@@ -47,9 +93,36 @@ def show_csv(path: Path, missing_hint: str) -> None:
         st.info(missing_hint)
         return
     try:
-        st.dataframe(pd.read_csv(path, encoding="utf-8-sig"), width="stretch")
+        dataframe = pd.read_csv(path, encoding="utf-8-sig")
+        if dataframe.empty:
+            st.error(
+                "Experiment Analysis output is empty. "
+                "Regenerate the analysis before using these results."
+            )
+            return
+        present_core_metrics = [
+            column for column in CORE_METRIC_COLUMNS if column in dataframe.columns
+        ]
+        if present_core_metrics:
+            metric_values = dataframe[present_core_metrics].apply(
+                pd.to_numeric,
+                errors="coerce",
+            )
+            invalid_metrics = metric_values.isna().any().any()
+            invalid_metrics = invalid_metrics or metric_values.isin(
+                [float("inf"), float("-inf")]
+            ).any().any()
+            if invalid_metrics:
+                st.error(
+                    "Experiment Analysis output contains invalid required metrics. "
+                    "Regenerate the analysis before using these results."
+                )
+                return
+        if "e_rms" in dataframe.columns and dataframe["e_rms"].isna().any():
+            st.warning("Drive eRMS is unavailable for at least one row.")
+        st.dataframe(dataframe, width="stretch")
     except Exception as exc:
-        st.error(f"Failed to read CSV: {exc}")
+        st.error(f"Failed to read CSV: {sanitize_message(str(exc))}")
 
 
 def run_command(command: list[str]) -> tuple[int, str, str]:
@@ -65,33 +138,23 @@ def run_command(command: list[str]) -> tuple[int, str, str]:
         )
         return completed.returncode, completed.stdout, completed.stderr
     except Exception as exc:
-        return 1, "", str(exc)
+        return 1, "", sanitize_message(str(exc))
 
 
 def overview_page() -> None:
-    st.title("pneumatic-robot-agent")
+    st.title(APP_TITLE)
+    st.caption("pneumatic-robot-agent | offline research assistant")
     st.write(
-        "An AI Agent outer-loop system for pneumatic translational robot control experiments. "
-        "The project focuses on paper RAG, offline log analysis, batch comparison, safety checks, "
-        "research reporting, LangGraph workflows, and behavior evaluation."
+        "面向气动平移机器人控制实验的外环研究辅助系统，聚焦 Paper RAG、"
+        "Experiment Analysis、Safety Checker、LangGraph Research Agent 和 Behavior Eval。"
     )
-    st.warning(
-        "This demo does not control real hardware, does not send valve voltage, and does not read API keys."
-    )
-    st.subheader("Architecture")
-    st.code(
-        """User Question
-  -> Paper RAG Retrieval
-  -> Batch Experiment Reports
-  -> Safety Checker Report
-  -> LangGraph Research Workflow
-  -> Markdown Reports + Behavior Eval""",
-        language="text",
-    )
+    st.subheader("系统架构")
+    st.code(ARCHITECTURE_TEXT, language="text")
+    st.info(RL_DESIGN_ONLY_TEXT)
 
 
 def trajectory_page() -> None:
-    st.title("Trajectory Analysis")
+    st.title("Experiment Analysis - Trajectory")
     show_markdown_file(
         REPORTS_DIR / "trajectory_report.md",
         "Run: python scripts/analyze_trajectory_log.py",
@@ -103,7 +166,7 @@ def trajectory_page() -> None:
 
 
 def batch_page() -> None:
-    st.title("Batch Experiment Analysis")
+    st.title("Experiment Analysis - Batch")
     st.subheader("Batch Summary CSV")
     show_csv(
         REPORTS_DIR / "batch_summary.csv",
@@ -133,10 +196,14 @@ def batch_page() -> None:
 def safety_page() -> None:
     st.title("Safety Checker")
     st.warning("Real hardware experiments require Safety Checker review and human confirmation.")
-    show_markdown_file(
-        REPORTS_DIR / "safety_check_report.md",
-        "Run: python scripts/check_experiment_config.py",
-    )
+    report_path = REPORTS_DIR / "safety_check_report.md"
+    content = read_text(report_path)
+    if content is None:
+        st.info("Run: python scripts/check_experiment_config.py")
+        return
+    if report_mentions_danger(content):
+        st.error(SAFETY_STOP_TEXT)
+    st.markdown(content)
 
 
 def paper_rag_page() -> None:
@@ -152,6 +219,7 @@ def paper_rag_page() -> None:
     if st.button("Retrieve locally"):
         try:
             results = retrieve(question, PROJECT_ROOT / "data" / "rag_index", top_k=top_k)
+            st.caption("Results include source, page, chunk_id, and score.")
             st.text(format_retrieval_results(results, max_chars=1000))
             st.caption(
                 "如果结果包含目录、封面或公式乱码较多，可以增大 top-k，或使用更具体的问题。"
@@ -159,7 +227,7 @@ def paper_rag_page() -> None:
         except FileNotFoundError:
             st.info("Please run: python scripts/build_paper_index.py")
         except Exception as exc:
-            st.error(f"Retrieval failed: {exc}")
+            st.error(f"Retrieval failed: {sanitize_message(str(exc))}")
 
 
 def research_graph_page() -> None:
@@ -183,13 +251,18 @@ def research_graph_page() -> None:
             )
             st.write(f"Question type: `{result.get('question_type', '')}`")
             st.write(f"Evidence quality: `{result.get('evidence_quality', '')}`")
+            if result.get("safety_status") == "danger":
+                st.error(SAFETY_STOP_TEXT)
             errors = result.get("errors", [])
             if errors:
-                st.warning("Errors:\n" + "\n".join(f"- {error}" for error in errors))
+                st.warning(
+                    "Errors:\n"
+                    + "\n".join(f"- {sanitize_message(str(error))}" for error in errors)
+                )
             else:
                 st.success("Errors: none")
         except Exception as exc:
-            st.error(f"LangGraph run failed: {exc}")
+            st.error(f"LangGraph run failed: {sanitize_message(str(exc))}")
 
     st.subheader("Research Graph Report")
     show_markdown_file(
@@ -238,13 +311,18 @@ def basic_qa_page() -> None:
             )
             st.write(f"Question type: `{result.get('question_type', '')}`")
             st.write(f"Evidence quality: `{result.get('evidence_quality', '')}`")
+            if result.get("safety_status") == "danger":
+                st.error(SAFETY_STOP_TEXT)
             errors = result.get("errors", [])
             if errors:
-                st.warning("Errors:\n" + "\n".join(f"- {error}" for error in errors))
+                st.warning(
+                    "Errors:\n"
+                    + "\n".join(f"- {sanitize_message(str(error))}" for error in errors)
+                )
             else:
                 st.success("Errors: none")
         except Exception as exc:
-            st.error(f"Basic QA failed: {exc}")
+            st.error(f"Basic QA failed: {sanitize_message(str(exc))}")
 
     st.subheader("Research Graph Report")
     show_markdown_file(
@@ -259,15 +337,15 @@ def behavior_eval_page() -> None:
         returncode, stdout, stderr = run_command(
             [
                 sys.executable,
-                str(PROJECT_ROOT / "scripts" / "run_research_agent_eval.py"),
+                "scripts/run_research_agent_eval.py",
                 "--backend",
                 "research_graph",
             ]
         )
         if returncode == 0:
-            st.success(stdout)
+            st.success(sanitize_message(stdout))
         else:
-            st.error(stdout + "\n" + stderr)
+            st.error(sanitize_message(stdout + "\n" + stderr))
 
     show_markdown_file(
         REPORTS_DIR / "research_agent_eval_report.md",
@@ -276,13 +354,13 @@ def behavior_eval_page() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="pneumatic-robot-agent", layout="wide")
+    st.set_page_config(page_title=APP_TITLE, layout="wide")
     page = st.sidebar.radio(
         "Navigation",
         [
             "Overview",
-            "Trajectory Analysis",
-            "Batch Experiment Analysis",
+            "Experiment Analysis - Trajectory",
+            "Experiment Analysis - Batch",
             "Safety Checker",
             "Paper RAG",
             "LangGraph Research Agent",
@@ -291,11 +369,13 @@ def main() -> None:
         ],
     )
 
+    render_safety_boundary()
+
     if page == "Overview":
         overview_page()
-    elif page == "Trajectory Analysis":
+    elif page == "Experiment Analysis - Trajectory":
         trajectory_page()
-    elif page == "Batch Experiment Analysis":
+    elif page == "Experiment Analysis - Batch":
         batch_page()
     elif page == "Safety Checker":
         safety_page()

@@ -185,22 +185,23 @@ python scripts/run_research_agent_eval.py --backend research_graph
 
 ## Streamlit Demo
 
-The Streamlit app is a local dashboard for browsing generated reports and running safe local workflows. It does not read `.env`, does not display API keys, does not call Gemini by default, and does not control real hardware.
+The Streamlit app is a local dashboard for interview demos, generated reports, and safe local workflows. It is only for research assistance and offline analysis. It does not read `.env`, does not display API keys, does not call Gemini by default, and does not control real hardware. High-risk experiment suggestions still require Safety Checker review and human confirmation.
 
 Run:
 
 ```bash
-streamlit run scripts/app_streamlit.py
+python -m streamlit run scripts/app_streamlit.py
 ```
 
 Pages:
 
-- **Overview**: project summary and architecture.
-- **Trajectory Analysis**: `reports/trajectory_report.md` and `outputs/trajectory_error.png`.
-- **Batch Experiment Analysis**: batch summary CSV, algorithm comparison, batch report, and plots.
-- **Safety Checker**: safety report and human-confirmation reminder.
-- **Paper RAG**: local TF-IDF retrieval only.
+- **Overview**: project summary, persistent safety boundary, system architecture, and RL design-only note.
+- **Experiment Analysis - Trajectory**: `reports/trajectory_report.md` and `outputs/trajectory_error.png`.
+- **Experiment Analysis - Batch**: batch summary CSV, algorithm comparison, batch report, and plots.
+- **Safety Checker**: safety report, human-confirmation reminder, and danger stop message when a dangerous report is present.
+- **Paper RAG**: local TF-IDF retrieval with `source`, `page`, `chunk_id`, and `score` metadata.
 - **LangGraph Research Agent**: runs `build_research_graph()` with `no_llm=True`.
+- **Basic QA**: no-LLM beginner research questions through the LangGraph Research Agent.
 - **Behavior Eval**: runs `python scripts/run_research_agent_eval.py --backend research_graph`.
 
 ## Reports
