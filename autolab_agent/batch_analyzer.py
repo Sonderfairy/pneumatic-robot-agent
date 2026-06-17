@@ -5,7 +5,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from .trajectory_metrics import compute_metrics
+from .trajectory_metrics import LogValidationError, compute_metrics
 
 
 SUMMARY_COLUMNS = [
@@ -24,6 +24,7 @@ SUMMARY_COLUMNS = [
     "e_avg",
     "max_error",
     "max_error_time",
+    "metric_warnings",
 ]
 
 REPORT_COLUMN_MAP = {
@@ -38,6 +39,7 @@ REPORT_COLUMN_MAP = {
     "e_avg": "End-effector eAvg (mm)",
     "max_error": "Max Error (mm)",
     "max_error_time": "Max Error Time (s)",
+    "metric_warnings": "Metric Warnings",
 }
 
 COMPACT_COLUMN_MAP = {
@@ -54,9 +56,14 @@ def analyze_log_file(csv_path: str | Path) -> dict[str, float | int | str]:
     """Analyze one trajectory log CSV and return summary metrics."""
 
     path = Path(csv_path)
-    df = pd.read_csv(path)
-    metrics = compute_metrics(df)
-    duration_s = float(df["time"].max() - df["time"].min())
+    try:
+        df = pd.read_csv(path)
+        metrics = compute_metrics(df)
+    except (LogValidationError, ValueError) as exc:
+        raise LogValidationError(f"{path.name}: {exc}") from exc
+
+    time_values = pd.to_numeric(df["time"], errors="raise")
+    duration_s = float(time_values.max() - time_values.min())
     metadata = _extract_metadata(df, path)
 
     return {
@@ -71,10 +78,11 @@ def analyze_log_file(csv_path: str | Path) -> dict[str, float | int | str]:
         "rmse_x": metrics.rmse_x,
         "rmse_y": metrics.rmse_y,
         "rmse_z": metrics.rmse_z,
-        "e_rms": metrics.e_rms,
+        "e_rms": metrics.e_rms if metrics.e_rms is not None else "unavailable",
         "e_avg": metrics.e_avg,
         "max_error": metrics.max_error,
         "max_error_time": metrics.max_error_time,
+        "metric_warnings": "; ".join(metrics.warnings),
     }
 
 
@@ -226,6 +234,17 @@ def build_key_findings(summary_df: pd.DataFrame, comparison_df: pd.DataFrame) ->
             f"({worst['e_avg']:.3f} mm)."
         ),
     ]
+    warning_rows = summary_df[
+        summary_df.get("metric_warnings", pd.Series("", index=summary_df.index))
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        != ""
+    ]
+    for _, row in warning_rows.iterrows():
+        lines.append(
+            f"- Metric warning for `{row['experiment_id']}`: {row['metric_warnings']}"
+        )
 
     if comparison_df.empty:
         lines.append("- ADRC vs CHADRC: no matched trajectory/load pairs are available.")

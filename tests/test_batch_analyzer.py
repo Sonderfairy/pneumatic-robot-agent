@@ -11,10 +11,12 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from autolab_agent.batch_analyzer import (
     analyze_log_directory,
+    analyze_log_file,
     build_algorithm_comparison,
     build_batch_report,
     build_summary_table,
 )
+from autolab_agent.trajectory_metrics import LogValidationError
 
 
 def write_log(path: Path, offset: float) -> None:
@@ -91,3 +93,39 @@ def test_build_algorithm_comparison_pairs_adrc_and_chadrc(tmp_path) -> None:
 
     assert comparison.loc[0, "Better Algorithm"] == "CHADRC"
     assert comparison.loc[0, "Improvement (%)"] == pytest.approx(50.0)
+
+
+def test_analyze_log_file_reports_bad_csv_name_and_reason(tmp_path) -> None:
+    bad_path = tmp_path / "bad_log.csv"
+    write_log(bad_path, 1.0)
+    df = pd.read_csv(bad_path)
+    df["actual_x"] = [1.0, "bad", 3.0]
+    df.to_csv(bad_path, index=False)
+
+    with pytest.raises(LogValidationError, match="bad_log.csv: actual_x.*non-numeric"):
+        analyze_log_file(bad_path)
+
+
+def test_bad_file_in_directory_does_not_produce_pseudo_success(tmp_path) -> None:
+    write_log(tmp_path / "good_log.csv", 1.0)
+    bad_path = tmp_path / "bad_log.csv"
+    write_log(bad_path, 2.0)
+    df = pd.read_csv(bad_path)
+    df.loc[1, "target_y"] = float("nan")
+    df.to_csv(bad_path, index=False)
+
+    with pytest.raises(LogValidationError, match="bad_log.csv: target_y.*NaN"):
+        analyze_log_directory(tmp_path)
+
+
+def test_batch_summary_marks_missing_drive_erms_unavailable(tmp_path) -> None:
+    path = tmp_path / "adrc_spiral_no_load.csv"
+    write_log(path, 1.0)
+    df = pd.read_csv(path).drop(columns=["l1_error", "l2_error", "l3_error"])
+    df.to_csv(path, index=False)
+
+    summary = analyze_log_directory(tmp_path)
+
+    assert summary.loc[0, "rmse_x"] == pytest.approx(1.0)
+    assert summary.loc[0, "e_rms"] == "unavailable"
+    assert "missing optional drive error columns" in summary.loc[0, "metric_warnings"]
