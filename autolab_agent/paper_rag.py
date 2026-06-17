@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+from collections import Counter, defaultdict
+from datetime import UTC, datetime
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import joblib
 from scipy import sparse
+import sklearn
 from sklearn.feature_extraction.text import TfidfVectorizer
+
+
+INDEX_SCHEMA_VERSION = "1"
+INDEX_METADATA_FILENAME = "index_metadata.json"
+REBUILD_INDEX_COMMAND = r".\.venv\Scripts\python.exe scripts\build_paper_index.py"
 
 
 @dataclass(frozen=True)
@@ -17,6 +26,10 @@ class DocumentChunk:
     source: str
     page: int
     text: str
+
+
+class RagIndexVersionError(RuntimeError):
+    """Raised before deserialization when a Paper RAG index is not compatible."""
 
 
 QUERY_EXPANSIONS = {
@@ -176,6 +189,107 @@ def load_chunks(path: Path) -> list[DocumentChunk]:
     return chunks
 
 
+def build_index_metadata(chunks: list[DocumentChunk], vectorizer: Any) -> dict[str, Any]:
+    """Build version metadata for a persisted local TF-IDF index."""
+
+    source_counts = Counter(chunk.source for chunk in chunks)
+    source_pages: dict[str, set[int]] = defaultdict(set)
+    for chunk in chunks:
+        source_pages[chunk.source].add(int(chunk.page))
+
+    params = vectorizer.get_params()
+    vectorizer_summary = {
+        "class": type(vectorizer).__name__,
+        "analyzer": params.get("analyzer"),
+        "ngram_range": list(params.get("ngram_range", ())),
+        "max_features": params.get("max_features"),
+        "sublinear_tf": params.get("sublinear_tf"),
+        "norm": params.get("norm"),
+        "lowercase": params.get("lowercase"),
+    }
+    sources = [
+        {
+            "source": source,
+            "chunk_count": int(source_counts[source]),
+            "pages": sorted(source_pages[source]),
+        }
+        for source in sorted(source_counts)
+    ]
+
+    return {
+        "index_schema_version": INDEX_SCHEMA_VERSION,
+        "sklearn_version": sklearn.__version__,
+        "python_version": sys.version.split()[0],
+        "vectorizer": vectorizer_summary,
+        "chunk_count": len(chunks),
+        "sources": sources,
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def save_index_metadata(metadata: dict[str, Any], path: Path) -> None:
+    """Save index metadata as stable UTF-8 JSON."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_index_metadata(path: Path) -> dict[str, Any]:
+    """Load index metadata before sklearn deserialization."""
+
+    if not path.exists():
+        raise RagIndexVersionError(
+            "Paper RAG index is a legacy index without metadata.\n"
+            f"- Current sklearn version: {sklearn.__version__}\n"
+            "- Index sklearn version: unknown (metadata missing)\n"
+            f"- Rebuild command: {REBUILD_INDEX_COMMAND}"
+        )
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise RagIndexVersionError(
+            "Paper RAG index metadata is invalid JSON.\n"
+            f"- Metadata path: {path}\n"
+            f"- Current sklearn version: {sklearn.__version__}\n"
+            f"- Rebuild command: {REBUILD_INDEX_COMMAND}"
+        ) from exc
+    if not isinstance(metadata, dict):
+        raise RagIndexVersionError(
+            "Paper RAG index metadata must be a JSON object.\n"
+            f"- Metadata path: {path}\n"
+            f"- Rebuild command: {REBUILD_INDEX_COMMAND}"
+        )
+    return metadata
+
+
+def validate_index_metadata(metadata: dict[str, Any]) -> None:
+    """Validate metadata compatibility before loading joblib artifacts."""
+
+    index_schema_version = metadata.get("index_schema_version")
+    index_sklearn_version = metadata.get("sklearn_version")
+
+    if index_schema_version != INDEX_SCHEMA_VERSION:
+        raise RagIndexVersionError(
+            "Paper RAG index schema version is incompatible.\n"
+            f"- Current schema version: {INDEX_SCHEMA_VERSION}\n"
+            f"- Index schema version: {index_schema_version}\n"
+            f"- Current sklearn version: {sklearn.__version__}\n"
+            f"- Index sklearn version: {index_sklearn_version}\n"
+            f"- Rebuild command: {REBUILD_INDEX_COMMAND}"
+        )
+
+    if index_sklearn_version != sklearn.__version__:
+        raise RagIndexVersionError(
+            "Paper RAG index sklearn version is incompatible.\n"
+            f"- Current sklearn version: {sklearn.__version__}\n"
+            f"- Index sklearn version: {index_sklearn_version}\n"
+            f"- Rebuild command: {REBUILD_INDEX_COMMAND}"
+        )
+
+
 def build_tfidf_index(chunks: list[DocumentChunk], index_dir: Path) -> None:
     """Build and persist a local TF-IDF index."""
 
@@ -194,6 +308,10 @@ def build_tfidf_index(chunks: list[DocumentChunk], index_dir: Path) -> None:
     save_chunks(chunks, index_dir / "chunks.jsonl")
     joblib.dump(vectorizer, index_dir / "tfidf_vectorizer.joblib")
     sparse.save_npz(index_dir / "tfidf_matrix.npz", matrix)
+    save_index_metadata(
+        build_index_metadata(chunks, vectorizer),
+        index_dir / INDEX_METADATA_FILENAME,
+    )
 
 
 def load_tfidf_index(index_dir: Path) -> tuple[list[DocumentChunk], Any, Any]:
@@ -202,6 +320,7 @@ def load_tfidf_index(index_dir: Path) -> tuple[list[DocumentChunk], Any, Any]:
     chunks_path = index_dir / "chunks.jsonl"
     vectorizer_path = index_dir / "tfidf_vectorizer.joblib"
     matrix_path = index_dir / "tfidf_matrix.npz"
+    metadata_path = index_dir / INDEX_METADATA_FILENAME
     missing = [
         str(path)
         for path in [chunks_path, vectorizer_path, matrix_path]
@@ -211,6 +330,9 @@ def load_tfidf_index(index_dir: Path) -> tuple[list[DocumentChunk], Any, Any]:
         raise FileNotFoundError(
             "Paper RAG index is incomplete. Missing: " + ", ".join(missing)
         )
+
+    metadata = load_index_metadata(metadata_path)
+    validate_index_metadata(metadata)
 
     return (
         load_chunks(chunks_path),

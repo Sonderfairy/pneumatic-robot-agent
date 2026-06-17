@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 import sys
+from datetime import datetime
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -13,6 +15,26 @@ from autolab_agent.paper_rag import (
     extract_markdown_chunks,
     extract_pdf_chunks,
 )
+
+
+def backup_existing_index(index_dir: Path) -> Path | None:
+    """Back up and remove an existing local RAG index before rebuilding it."""
+
+    if not index_dir.exists() or not any(index_dir.iterdir()):
+        return None
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_dir = index_dir.with_name(f"{index_dir.name}_backup_{timestamp}")
+    counter = 1
+    while backup_dir.exists():
+        backup_dir = index_dir.with_name(
+            f"{index_dir.name}_backup_{timestamp}_{counter}"
+        )
+        counter += 1
+
+    shutil.copytree(index_dir, backup_dir)
+    shutil.rmtree(index_dir)
+    return backup_dir
 
 
 def main() -> None:
@@ -46,6 +68,10 @@ def main() -> None:
             "No text chunks were extracted. The PDF may be scanned or its text may be unavailable."
         )
         return
+
+    backup_dir = backup_existing_index(index_dir)
+    if backup_dir is not None:
+        print(f"Existing index backed up to {backup_dir}")
 
     build_tfidf_index(all_chunks, index_dir)
     print(f"Index saved to {index_dir}")
