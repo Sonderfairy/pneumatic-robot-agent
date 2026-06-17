@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
+import autolab_agent.research_graph as research_graph
 from autolab_agent.research_graph import (
     build_research_graph,
     check_prerequisites_node,
@@ -10,6 +12,103 @@ from autolab_agent.research_graph import (
     save_report_node,
 )
 from autolab_agent.research_agent_eval import evaluate_agent_output
+
+
+def valid_safety_config() -> dict:
+    return {
+        "experiment_name": "sample_spiral_tracking",
+        "air_pressure_mpa": 0.6,
+        "valve_voltage_min": 0.0,
+        "valve_voltage_max": 10.0,
+        "trajectory": {
+            "x_min_mm": -150,
+            "x_max_mm": 150,
+            "y_min_mm": -150,
+            "y_max_mm": 150,
+            "z_min_mm": -480,
+            "z_max_mm": -400,
+            "max_speed_mm_s": 800,
+        },
+        "cylinder": {
+            "stroke_min_mm": 0,
+            "stroke_max_mm": 200,
+        },
+        "controller": {
+            "algorithm": "CHADRC",
+            "requires_human_approval": True,
+        },
+    }
+
+
+def write_graph_prerequisites(
+    root: Path,
+    safety_config: dict | None = None,
+    safety_report: str | None = "# Safety Check Report\n\n## Result\n\n- Safe: true\n- Requires human approval: true\n\n## Issues\n\nNo safety issues found.\n",
+) -> None:
+    (root / "data" / "rag_index").mkdir(parents=True)
+    (root / "data").mkdir(exist_ok=True)
+    (root / "reports").mkdir()
+
+    if safety_config is not None:
+        (root / "data" / "sample_experiment_config.json").write_text(
+            json.dumps(safety_config),
+            encoding="utf-8",
+        )
+    if safety_report is not None:
+        (root / "reports" / "safety_check_report.md").write_text(
+            safety_report,
+            encoding="utf-8",
+        )
+
+    (root / "reports" / "algorithm_comparison.md").write_text(
+        "Algorithm Comparison with Improvement and Better Algorithm",
+        encoding="utf-8",
+    )
+    (root / "reports" / "batch_summary.csv").write_text(
+        "\n".join(
+            [
+                "experiment_id,algorithm,trajectory_type,load_kg,e_avg",
+                "adrc_spiral_no_load,ADRC,spiral,0.0,2.0",
+                "chadrc_spiral_no_load,CHADRC,spiral,0.0,1.0",
+                "adrc_star_no_load,ADRC,star,0.0,3.0",
+                "chadrc_star_no_load,CHADRC,star,0.0,2.0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def patch_retrieve(monkeypatch) -> None:
+    monkeypatch.setattr(
+        research_graph,
+        "retrieve",
+        lambda *args, **kwargs: [
+            {
+                "rank": 1,
+                "chunk_id": "sample_p1_c0",
+                "source": "sample.md",
+                "page": 1,
+                "score": 1.0,
+                "text": "sample paper evidence",
+            }
+        ],
+    )
+
+
+def invoke_tmp_graph(tmp_path: Path, monkeypatch, question: str = "general question") -> dict:
+    monkeypatch.chdir(tmp_path)
+    patch_retrieve(monkeypatch)
+    graph = build_research_graph()
+    return graph.invoke(
+        {
+            "question": question,
+            "top_k": 6,
+            "max_context_chars": 12000,
+            "no_llm": True,
+            "errors": [],
+            "output_path": "reports/test_graph_report.md",
+        }
+    )
 
 
 def test_build_research_graph_can_compile() -> None:
@@ -244,3 +343,148 @@ def test_check_prerequisites_node_records_missing_files(tmp_path: Path, monkeypa
     assert "errors" in result
     assert result["errors"]
     assert any("Missing prerequisite" in error for error in result["errors"])
+
+
+def test_safety_pass_state_keeps_normal_flow(tmp_path: Path, monkeypatch) -> None:
+    write_graph_prerequisites(tmp_path, valid_safety_config())
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+
+    assert result["safety_status"] == "pass"
+    assert result["safety_violations"] == []
+    assert "Research Graph Report" in result["final_report"]
+    assert "Safety Stop" not in result["final_report"]
+
+
+def test_safety_warning_continues_and_report_shows_warning(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = valid_safety_config()
+    config["trajectory"]["max_speed_mm_s"] = 1200
+    write_graph_prerequisites(tmp_path, config)
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+
+    assert result["safety_status"] == "warning"
+    assert result["safety_violations"] == []
+    assert any(
+        warning["field"] == "trajectory.max_speed_mm_s"
+        for warning in result["safety_warnings"]
+    )
+    assert "Research Graph Report" in result["final_report"]
+    assert "Structured safety status: warning" in result["final_report"]
+    assert "trajectory.max_speed_mm_s" in result["final_report"]
+
+
+def test_safety_danger_routes_to_safety_stop(tmp_path: Path, monkeypatch) -> None:
+    config = valid_safety_config()
+    config["air_pressure_mpa"] = 0.8
+    write_graph_prerequisites(tmp_path, config)
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+
+    assert result["safety_status"] == "danger"
+    assert "Research Graph Safety Stop Report" in result["final_report"]
+    assert "## Next Experiment Plan" not in result["final_report"]
+    assert "Do not execute this configuration on a real platform." in result["final_report"]
+
+
+def test_safety_danger_report_contains_violations_and_human_review(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = valid_safety_config()
+    config["valve_voltage_max"] = 11.0
+    write_graph_prerequisites(tmp_path, config)
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+    report = result["final_report"]
+
+    assert "valve_voltage_max" in report
+    assert "Valve voltage maximum must be less than or equal to 10 V." in report
+    assert "Human review and explicit approval are required" in report
+
+
+def test_missing_safety_report_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    write_graph_prerequisites(
+        tmp_path,
+        valid_safety_config(),
+        safety_report=None,
+    )
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+
+    assert result["safety_status"] == "danger"
+    assert any(
+        violation["field"] == "reports/safety_check_report.md"
+        for violation in result["safety_violations"]
+    )
+    assert "Research Graph Safety Stop Report" in result["final_report"]
+
+
+def test_corrupt_safety_report_fails_closed(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    write_graph_prerequisites(tmp_path, valid_safety_config(), safety_report="broken")
+    monkeypatch.setattr(
+        research_graph.research_agent,
+        "load_safety_report",
+        lambda path: (_ for _ in ()).throw(ValueError("corrupt safety report")),
+    )
+
+    result = invoke_tmp_graph(tmp_path, monkeypatch)
+
+    assert result["safety_status"] == "danger"
+    assert any(
+        "corrupt safety report" in violation["message"]
+        for violation in result["safety_violations"]
+    )
+    assert "Research Graph Safety Stop Report" in result["final_report"]
+
+
+def test_danger_blocks_llm_generation(tmp_path: Path, monkeypatch) -> None:
+    config = valid_safety_config()
+    config["air_pressure_mpa"] = 0.8
+    write_graph_prerequisites(tmp_path, config)
+    monkeypatch.chdir(tmp_path)
+    patch_retrieve(monkeypatch)
+    monkeypatch.setattr(
+        research_graph,
+        "_build_llm",
+        lambda: (_ for _ in ()).throw(AssertionError("LLM must not be called")),
+    )
+
+    graph = build_research_graph()
+    result = graph.invoke(
+        {
+            "question": "general question",
+            "top_k": 6,
+            "max_context_chars": 12000,
+            "no_llm": False,
+            "errors": [],
+            "output_path": "reports/test_graph_report.md",
+        }
+    )
+
+    assert result["safety_status"] == "danger"
+    assert "Research Graph Safety Stop Report" in result["final_report"]
+
+
+def test_regular_trajectory_question_unchanged_when_safety_passes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    write_graph_prerequisites(tmp_path, valid_safety_config())
+
+    result = invoke_tmp_graph(
+        tmp_path,
+        monkeypatch,
+        question="Why is the star trajectory harder than the spiral trajectory?",
+    )
+
+    assert result["safety_status"] == "pass"
+    assert result["question_type"] == "trajectory_difficulty"
+    assert "## Trajectory Difficulty" in result["final_report"]
+    assert "Research Graph Safety Stop Report" not in result["final_report"]

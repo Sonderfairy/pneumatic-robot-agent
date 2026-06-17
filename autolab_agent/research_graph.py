@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import TypedDict
@@ -12,6 +13,11 @@ from langchain_openai import ChatOpenAI
 from autolab_agent import research_agent
 from autolab_agent.io_utils import write_markdown
 from autolab_agent.paper_rag import retrieve
+from autolab_agent.safety_checker import (
+    SafetyCheckResult,
+    SafetyIssue,
+    check_experiment_config,
+)
 
 
 class ResearchGraphState(TypedDict):
@@ -26,6 +32,11 @@ class ResearchGraphState(TypedDict):
     trajectory_difficulty_analysis: str
     load_effect_analysis: str
     safety_report: str
+    safety_status: str
+    safety_violations: list[dict]
+    safety_warnings: list[dict]
+    human_approval_required: bool
+    safety_config_path: str
     evidence_quality: str
     final_report: str
     output_path: str
@@ -123,13 +134,58 @@ def load_experiment_context_node(state: ResearchGraphState) -> dict:
 
 
 def load_safety_context_node(state: ResearchGraphState) -> dict:
+    errors = _errors(state)
     safety_path = Path("reports/safety_check_report.md")
+    safety_report = ""
+    report_issues: list[dict] = []
+
     if not safety_path.exists():
-        return {
-            "safety_report": "",
-            "errors": _append_error(state, f"Missing safety report: {safety_path}"),
-        }
-    return {"safety_report": research_agent.load_safety_report(safety_path)}
+        errors.append(f"Missing safety report: {safety_path}")
+        report_issues.append(
+            _safety_issue_dict(
+                "danger",
+                "reports/safety_check_report.md",
+                "Safety report is missing; fail closed before any real experiment planning.",
+            )
+        )
+    else:
+        try:
+            safety_report = research_agent.load_safety_report(safety_path)
+            if not safety_report or safety_report == "safety_check_report.md not found":
+                errors.append(f"Unreadable safety report: {safety_path}")
+                report_issues.append(
+                    _safety_issue_dict(
+                        "danger",
+                        "reports/safety_check_report.md",
+                        "Safety report could not be read; fail closed before any real experiment planning.",
+                    )
+                )
+        except Exception as exc:
+            errors.append(f"Safety report loading failed: {exc}")
+            report_issues.append(
+                _safety_issue_dict(
+                    "danger",
+                    "reports/safety_check_report.md",
+                    f"Safety report loading failed: {exc}",
+                )
+            )
+
+    config_path = Path(state.get("safety_config_path") or "data/sample_experiment_config.json")
+    safety_state, safety_errors = _load_structured_safety_state(config_path)
+    errors.extend(safety_errors)
+
+    violations = list(safety_state["safety_violations"]) + report_issues
+    warnings = list(safety_state["safety_warnings"])
+    return {
+        "safety_report": safety_report,
+        **_build_safety_state(
+            violations,
+            warnings,
+            bool(safety_state["human_approval_required"]),
+            str(config_path),
+        ),
+        "errors": errors,
+    }
 
 
 def assess_evidence_quality_node(state: ResearchGraphState) -> dict:
@@ -148,6 +204,9 @@ def assess_evidence_quality_node(state: ResearchGraphState) -> dict:
 
 def generate_report_node(state: ResearchGraphState) -> dict:
     errors = _errors(state)
+    if state.get("safety_status") == "danger":
+        return {"final_report": generate_safety_stop_report(state, errors), "errors": errors}
+
     if not state.get("no_llm", True):
         try:
             llm = _build_llm()
@@ -217,6 +276,54 @@ def generate_local_task_report(
             state.get("algorithm_comparison", "") or "Algorithm comparison not available.",
             "",
             "## Safety Check Summary",
+            "",
+            _format_structured_safety_state(state),
+            "",
+            state.get("safety_report", "") or "Safety check summary not available.",
+            "",
+            "## Errors",
+            "",
+            _format_errors(errors),
+            "",
+        ]
+    )
+
+
+def generate_safety_stop_report(
+    state: ResearchGraphState,
+    errors: list[str] | None = None,
+) -> str:
+    errors = errors if errors is not None else _errors(state)
+    return "\n".join(
+        [
+            "# Research Graph Safety Stop Report",
+            "",
+            "## Research Question",
+            "",
+            state.get("question", ""),
+            "",
+            "## Question Type",
+            "",
+            state.get("question_type", ""),
+            "",
+            "## Safety Status",
+            "",
+            state.get("safety_status", "danger"),
+            "",
+            "## Safety Violations",
+            "",
+            _format_safety_issue_table(state.get("safety_violations", [])),
+            "",
+            "## Required Fixes",
+            "",
+            "Do not execute this configuration on a real platform.",
+            "Fix every danger item, regenerate the deterministic Safety Checker result, and rerun offline review before any experiment planning.",
+            "",
+            "## Human Review",
+            "",
+            "Human review and explicit approval are required before any real pneumatic robot experiment.",
+            "",
+            "## Safety Report Context",
             "",
             state.get("safety_report", "") or "Safety check summary not available.",
             "",
@@ -722,6 +829,12 @@ def save_report_node(state: ResearchGraphState) -> dict:
     return {"output_path": output_path}
 
 
+def route_after_safety(state: ResearchGraphState) -> str:
+    if state.get("safety_status") == "danger":
+        return "safety_stop"
+    return "continue"
+
+
 def build_research_graph():
     graph = StateGraph(ResearchGraphState)
     graph.add_node("check_prerequisites", check_prerequisites_node)
@@ -731,6 +844,7 @@ def build_research_graph():
     graph.add_node("load_safety_context", load_safety_context_node)
     graph.add_node("assess_evidence_quality", assess_evidence_quality_node)
     graph.add_node("generate_report", generate_report_node)
+    graph.add_node("safety_stop", generate_report_node)
     graph.add_node("save_report", save_report_node)
 
     graph.add_edge(START, "check_prerequisites")
@@ -738,9 +852,17 @@ def build_research_graph():
     graph.add_edge("classify_question", "retrieve_paper_evidence")
     graph.add_edge("retrieve_paper_evidence", "load_experiment_context")
     graph.add_edge("load_experiment_context", "load_safety_context")
-    graph.add_edge("load_safety_context", "assess_evidence_quality")
+    graph.add_conditional_edges(
+        "load_safety_context",
+        route_after_safety,
+        {
+            "continue": "assess_evidence_quality",
+            "safety_stop": "safety_stop",
+        },
+    )
     graph.add_edge("assess_evidence_quality", "generate_report")
     graph.add_edge("generate_report", "save_report")
+    graph.add_edge("safety_stop", "save_report")
     graph.add_edge("save_report", END)
 
     return graph.compile()
@@ -768,6 +890,99 @@ def _format_errors(errors: list[str]) -> str:
     if not errors:
         return "No errors."
     return "\n".join(f"- {error}" for error in errors)
+
+
+def _safety_issue_dict(level: str, field: str, message: str) -> dict[str, str]:
+    return {
+        "level": level,
+        "field": field,
+        "message": message,
+    }
+
+
+def _issue_to_dict(issue: SafetyIssue) -> dict[str, str]:
+    return _safety_issue_dict(issue.level, issue.field, issue.message)
+
+
+def _build_safety_state(
+    violations: list[dict],
+    warnings: list[dict],
+    human_approval_required: bool,
+    safety_config_path: str,
+) -> dict:
+    if violations:
+        safety_status = "danger"
+    elif warnings:
+        safety_status = "warning"
+    else:
+        safety_status = "pass"
+    return {
+        "safety_status": safety_status,
+        "safety_violations": violations,
+        "safety_warnings": warnings,
+        "human_approval_required": human_approval_required,
+        "safety_config_path": safety_config_path,
+    }
+
+
+def _safety_result_to_state(result: SafetyCheckResult, config_path: Path) -> dict:
+    violations = [_issue_to_dict(issue) for issue in result.issues if issue.level == "danger"]
+    warnings = [_issue_to_dict(issue) for issue in result.issues if issue.level == "warning"]
+    return _build_safety_state(
+        violations,
+        warnings,
+        result.requires_human_approval,
+        str(config_path),
+    )
+
+
+def _load_structured_safety_state(config_path: Path) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    try:
+        with config_path.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+        result = check_experiment_config(config)
+        return _safety_result_to_state(result, config_path), errors
+    except Exception as exc:
+        errors.append(f"Structured safety check failed: {exc}")
+        violation = _safety_issue_dict(
+            "danger",
+            str(config_path),
+            f"Structured safety check failed: {exc}",
+        )
+        return _build_safety_state([violation], [], True, str(config_path)), errors
+
+
+def _format_safety_issue_table(issues: list[dict]) -> str:
+    if not issues:
+        return "No issues."
+    lines = ["| Level | Field | Message |", "|---|---|---|"]
+    for issue in issues:
+        lines.append(
+            "| {level} | {field} | {message} |".format(
+                level=str(issue.get("level", "")),
+                field=str(issue.get("field", "")),
+                message=str(issue.get("message", "")).replace("|", "\\|"),
+            )
+        )
+    return "\n".join(lines)
+
+
+def _format_structured_safety_state(state: ResearchGraphState) -> str:
+    return "\n".join(
+        [
+            f"- Structured safety status: {state.get('safety_status', 'unknown')}",
+            f"- Human approval required: {str(state.get('human_approval_required', True)).lower()}",
+            "",
+            "### Safety Violations",
+            "",
+            _format_safety_issue_table(state.get("safety_violations", [])),
+            "",
+            "### Safety Warnings",
+            "",
+            _format_safety_issue_table(state.get("safety_warnings", [])),
+        ]
+    )
 
 
 def _build_llm() -> ChatOpenAI:
@@ -871,6 +1086,9 @@ def _build_llm_context(state: ResearchGraphState) -> str:
             "",
             "# Safety Check Summary",
             state.get("safety_report", "") or "Safety check summary not available.",
+            "",
+            "# Structured Safety State",
+            _format_structured_safety_state(state),
             "",
             "# Existing Errors",
             _format_errors(state.get("errors", [])),
