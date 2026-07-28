@@ -18,6 +18,9 @@ data/papers/control_formula_notes.md
 data/papers/basic_qa_notes.md
 data/rag_index/
 data/rag_cache/
+data/raw/
+data/recovered/
+data/processed/
 *.joblib
 *.npz
 *.faiss

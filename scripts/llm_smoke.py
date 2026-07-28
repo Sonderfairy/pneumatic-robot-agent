@@ -10,6 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
+    """Run the manually requested live-LLM connectivity check."""
+
     load_dotenv(PROJECT_ROOT / ".env")
 
     api_key = os.getenv("OPENAI_API_KEY")
@@ -21,13 +23,7 @@ def main() -> None:
         raise RuntimeError("MODEL_NAME is missing. Please set it in your .env file.")
 
     base_url = os.getenv("OPENAI_BASE_URL")
-
-    llm = ChatOpenAI(
-        model=model_name,
-        api_key=api_key,
-        base_url=base_url,
-    )
-
+    llm = ChatOpenAI(model=model_name, api_key=api_key, base_url=base_url)
     response = llm.invoke(
         "Please return a JSON AI Agent learning plan with fields: "
         "goal, first_task, required_skills."

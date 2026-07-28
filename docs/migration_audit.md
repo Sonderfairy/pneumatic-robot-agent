@@ -58,7 +58,7 @@ The safety route is deterministic and fail-closed. The migration should preserve
 - `autolab_agent/rag_answerer.py`: calls an injected LangChain-style object's `invoke` method.
 - `autolab_agent/research_agent.py`: calls an injected LLM object's `invoke` method.
 - `autolab_agent/research_graph.py`: constructs `ChatOpenAI` from `OPENAI_*`/`MODEL_NAME` and invokes it.
-- `scripts/query_paper_rag.py`, `scripts/run_research_agent.py`, `scripts/llm_smoke_test.py`, `scripts/agent_analyze_log.py`, and `scripts/deepagents_data_demo.py`: construct `ChatOpenAI` directly.
+- `scripts/query_paper_rag.py`, `scripts/run_research_agent.py`, `scripts/llm_smoke.py` (renamed from `llm_smoke_test.py` during the pytest collection repair), `scripts/agent_analyze_log.py`, and `scripts/deepagents_data_demo.py`: construct `ChatOpenAI` directly.
 
 There is no common response schema or MindIE REST client. The migration must introduce a unified client/factory without breaking injected legacy clients or `--no-llm` behavior.
 

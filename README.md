@@ -56,6 +56,10 @@ flowchart TD
 
 ## Quick Start
 
+Python 3.10 is the recommended and supported project runtime. Project code must remain
+compatible with Python 3.10; standard-library APIs introduced only in Python 3.11 or
+later require an explicit compatibility fallback.
+
 Create and activate a virtual environment:
 
 ```bash
@@ -145,10 +149,58 @@ Run the LangGraph Research Agent with LLM if API quota is available:
 python scripts/run_research_graph.py
 ```
 
-Run tests:
+Run tests from this repository root with the recommended Python 3.10 environment:
 
-```bash
-pytest
+```powershell
+cd C:\Users\Felicity\Agent_Projects\pneumatic-robot-agent
+python -m pytest -q
+```
+
+If that interpreter reports `No module named pytest`, install the repository's declared
+dependencies into the same interpreter first:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Or use the repository-bound runner from the project root or any other directory:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1
+```
+
+From another directory, pass its absolute path:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File `
+  C:\Users\Felicity\Agent_Projects\pneumatic-robot-agent\scripts\run_tests.ps1
+```
+
+Do **not** run pytest from the shared parent directory:
+
+```powershell
+cd C:\Users\Felicity\Agent_Projects
+python -m pytest -q
+```
+
+That parent contains both this repository and a separate private project copy. A
+parent-rooted discovery can collect both projects' identically named test modules and
+cause `import file mismatch` errors. The local `pytest.ini` deliberately collects only
+this repository's `tests/test_*.py` files and makes the repository root importable, so
+`import scripts.app_streamlit` works without manually setting `PYTHONPATH`.
+
+If stale bytecode or pytest cache entries need to be removed, run this only against the
+current repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/clean_test_cache.ps1
+python -m pytest -q
+```
+
+The manual live-LLM connectivity command is not part of pytest:
+
+```powershell
+python scripts/llm_smoke.py
 ```
 
 ## Demo Commands

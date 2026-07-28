@@ -4,7 +4,15 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
+try:
+    # Python 3.11 and later.
+    from datetime import UTC, datetime
+except ImportError:
+    # Python 3.10 compatibility.
+    from datetime import datetime, timezone
+
+    UTC = timezone.utc
+
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
